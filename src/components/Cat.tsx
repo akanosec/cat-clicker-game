@@ -3,18 +3,21 @@ import { useGameStore } from '../store/gameStore';
 const Cat = () => {
   const incrementClicks = useGameStore((state) => state.incrementClicks);
   const isSpinning = useGameStore((state) => state.isSpinning);
-  
+  // The cat spins at half speed until the Petting Glove upgrade is bought.
+  const hasPettingGlove = useGameStore((state) => state.purchasedUpgradeIds.includes('petting-glove'));
+
   const handleClick = () => {
     incrementClicks();
   };
 
-  const catImage = isSpinning ? "/assets/gifs/spin-loop.gif" : "/assets/gifs/cat.gif";
+  const spinImage = hasPettingGlove ? '/assets/gifs/spin-loop.gif' : '/assets/gifs/spin-loop-slow.gif';
+  const catImage = isSpinning ? spinImage : '/assets/gifs/cat.gif';
 
   return (
     <div className="flex justify-center my-8">
-      <div 
+      <div
         className={`cursor-pointer transition-transform ${
-          isSpinning ? 'animate-spin-slow scale-110' : 'hover:scale-105'
+          isSpinning ? 'scale-110' : 'hover:scale-105'
         }`}
         onClick={handleClick}
       >
