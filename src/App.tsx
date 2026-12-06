@@ -6,29 +6,26 @@ import { useGameStore } from './store/gameStore';
 import SpaceBackground from './components/SpaceBackground';
 
 function App() {
-  const { clicksPerSecond, processOfflineProgress, resetGame, addClicks } = useGameStore();
+  const collectPassiveIncome = useGameStore((state) => state.collectPassiveIncome);
+  const resetGame = useGameStore((state) => state.resetGame);
   const [showOfflineModal, setShowOfflineModal] = useState(false);
   const [offlineEarnings, setOfflineEarnings] = useState(0);
-  
-  // Set up game loop for passive income
+
+  // On load, pay out what was earned while the game was closed.
   useEffect(() => {
-    const interval = setInterval(() => {
-      if (clicksPerSecond > 0) {
-        addClicks(clicksPerSecond / 10);
-      }
-    }, 100); // Update 10 times per second for smoother increments
-    
-    return () => clearInterval(interval);
-  }, [clicksPerSecond, addClicks]);
-  
-  // Process offline progress when the game loads
-  useEffect(() => {
-    const earnings = processOfflineProgress();
-    if (earnings > 0) {
+    const earnings = collectPassiveIncome();
+    if (earnings >= 1) {
       setOfflineEarnings(earnings);
       setShowOfflineModal(true);
     }
-  }, [processOfflineProgress]);
+  }, [collectPassiveIncome]);
+
+  // Passive income loop. Each tick pays for the actual time elapsed, so income
+  // stays correct even when the browser slows timers in a background tab.
+  useEffect(() => {
+    const interval = setInterval(collectPassiveIncome, 100);
+    return () => clearInterval(interval);
+  }, [collectPassiveIncome]);
   
   return (
     <>
@@ -51,7 +48,7 @@ function App() {
         {/* Offline earnings modal */}
         {showOfflineModal && (
           <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-            <div className="bg-white rounded-lg p-6 max-w-md">
+            <div className="bg-white text-gray-900 rounded-lg p-6 max-w-md">
               <h3 className="text-xl font-bold mb-2">Welcome Back!</h3>
               <p className="mb-4">
                 While you were away, your cats generated {Math.floor(offlineEarnings)} clicks for you!

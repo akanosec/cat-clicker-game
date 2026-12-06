@@ -1,7 +1,8 @@
 import { useGameStore } from '../store/gameStore';
 
 const Cat = () => {
-  const { incrementClicks, isSpinning } = useGameStore();
+  const incrementClicks = useGameStore((state) => state.incrementClicks);
+  const isSpinning = useGameStore((state) => state.isSpinning);
   
   const handleClick = () => {
     incrementClicks();

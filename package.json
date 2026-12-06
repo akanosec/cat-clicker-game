@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc -b && vite build",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
-    "predeploy": "npm run build",
+    "strip-metadata": "./scripts/strip-metadata.sh",
+    "predeploy": "npm run strip-metadata && npm run build",
     "deploy": "gh-pages -d dist"
   },
   "dependencies": {

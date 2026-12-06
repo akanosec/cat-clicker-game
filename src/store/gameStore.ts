@@ -1,179 +1,171 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { GameState, Upgrade } from '../types';
-import { upgrades as upgradeDefinitions } from '../utils/upgrades';
+import { GameState, SaveData } from '../types';
+import { computeStats, upgradesById } from '../utils/upgrades';
+import { startClickLoop, stopClickLoop } from '../utils/audio';
 
-// Audio setup
-const clickSound = new Audio('/assets/sounds/click.m4a');
-clickSound.loop = true;
-let stopSoundTimeout: number | null = null;
+/** How long the cat keeps spinning (and the music keeps playing) after the last click. */
+const SPIN_DURATION_MS = 2000;
 
 interface GameStore extends GameState {
-  upgrades: Upgrade[];
   incrementClicks: () => void;
-  purchaseUpgrade: (upgradeId: string) => void;
-  processOfflineProgress: () => number;
+  /** Pays out passive income for the time since the last payout. Returns the amount paid. */
+  collectPassiveIncome: () => number;
+  /** Returns true if the upgrade was bought. */
+  purchaseUpgrade: (upgradeId: string) => boolean;
   resetGame: () => void;
-  addClicks: (amount: number) => void;
 }
 
-const handleEffects = (set: any) => {
-  // Clear existing timeout
-  if (stopSoundTimeout) {
-    clearTimeout(stopSoundTimeout);
-  }
-
-  // Start sound and spinning
-  if (clickSound.paused) {
-    clickSound.currentTime = 0;
-    clickSound.play().catch(e => console.error('Audio error:', e));
-  }
-  set((state: GameState) => ({ ...state, isSpinning: true }));
-
-  // Set timeout to stop both effects
-  stopSoundTimeout = window.setTimeout(() => {
-    clickSound.pause();
-    clickSound.currentTime = 0;
-    set((state: GameState) => ({ ...state, isSpinning: false }));
-    stopSoundTimeout = null;
-  }, 2000);
-};
-
-// Initial game state
-const initialState: GameState = {
+const freshSave = (): SaveData => ({
   clicks: 0,
-  clicksPerClick: 1,
-  clicksPerSecond: 0,
-  lastSaved: Date.now(),
-  firstClickTime: null,
   lifetimeClicks: 0,
+  firstClickTime: null,
+  lastSaved: Date.now(),
+  purchasedUpgradeIds: [],
+});
+
+const freshState = (): GameState => ({
+  ...freshSave(),
+  ...computeStats([]),
   isSpinning: false,
-};
+});
+
+// --- Save-data validation -------------------------------------------------
+// localStorage can hold anything (old formats, hand edits, corrupted data), so
+// everything read from it is checked before use. Bad values fall back to defaults.
+
+const isNonNegativeNumber = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+function sanitizeSave(raw: unknown): SaveData {
+  const defaults = freshSave();
+  if (typeof raw !== 'object' || raw === null) return defaults;
+  const r = raw as Record<string, unknown>;
+
+  const ids = Array.isArray(r.purchasedUpgradeIds) ? r.purchasedUpgradeIds : [];
+  const purchasedUpgradeIds = [
+    ...new Set(ids.filter((id): id is string => typeof id === 'string' && upgradesById.has(id))),
+  ];
+
+  return {
+    clicks: isNonNegativeNumber(r.clicks) ? r.clicks : defaults.clicks,
+    lifetimeClicks: isNonNegativeNumber(r.lifetimeClicks) ? r.lifetimeClicks : defaults.lifetimeClicks,
+    firstClickTime: isNonNegativeNumber(r.firstClickTime) ? r.firstClickTime : null,
+    // A timestamp in the future (clock change, edited save) would mean negative time away.
+    lastSaved: isNonNegativeNumber(r.lastSaved) ? Math.min(r.lastSaved, Date.now()) : defaults.lastSaved,
+    purchasedUpgradeIds,
+  };
+}
+
+// --- Store ------------------------------------------------------------------
+
+let spinTimeout: number | undefined;
 
 export const useGameStore = create<GameStore>()(
   persist(
-    (set, get) => ({
-      ...initialState,
-      // Initialize upgrades by merging definitions with any persisted state
-      upgrades: upgradeDefinitions,
-      
-      incrementClicks: () => {
-        set((state) => {
-          handleEffects(set);
-          const now = Date.now();
-          const clickAmount = state.clicksPerClick;
-          return {
-            clicks: state.clicks + clickAmount,
-            lifetimeClicks: state.lifetimeClicks + clickAmount,
-            firstClickTime: state.firstClickTime === null && state.clicks === 0 ? now : state.firstClickTime,
-          };
-        });
-      },
-      
-      purchaseUpgrade: (upgradeId: string) => {
-        const state = get();
-        console.log('Attempting purchase:', upgradeId);
-        console.log('Current state:', state);
-        
-        // Find the upgrade from the original definitions to ensure we have the effect function
-        const upgradeDefinition = upgradeDefinitions.find(u => u.id === upgradeId);
-        const upgradeIndex = state.upgrades.findIndex(u => u.id === upgradeId);
-        
-        console.log('Upgrade index:', upgradeIndex);
-        
-        if (upgradeIndex === -1 || !upgradeDefinition) {
-          console.log('Upgrade not found');
-          return;
-        }
-        
-        const upgrade = state.upgrades[upgradeIndex];
-        console.log('Upgrade:', upgrade);
-        console.log('Current clicks:', state.clicks);
-        console.log('Upgrade cost:', upgrade.cost);
-        
-        // Check if already purchased or not enough clicks
-        if (upgrade.purchased || state.clicks < upgrade.cost) {
-          console.log('Cannot purchase:', upgrade.purchased ? 'already purchased' : 'not enough clicks');
-          return;
-        }
-        
-        // Create a new state object and apply the effect using the original definition
-        const newState = { ...state };
-        upgradeDefinition.effect(newState);
-        console.log('State after effect:', newState);
-        
-        // Update state with new values and mark upgrade as purchased
-        set({
-          ...state,
-          clicks: state.clicks - upgrade.cost,
-          clicksPerClick: newState.clicksPerClick,
-          clicksPerSecond: newState.clicksPerSecond,
-          upgrades: state.upgrades.map((u, index) => 
-            index === upgradeIndex ? { ...u, purchased: true } : u
-          ),
-          lastSaved: Date.now(),
-        });
-        
-        console.log('Purchase completed');
-      },
-      
-      processOfflineProgress: () => {
+    (set, get) => {
+      const stopSpinning = () => {
+        window.clearTimeout(spinTimeout);
+        stopClickLoop();
+        set({ isSpinning: false });
+      };
+
+      /** Spins the cat and plays the music, and restarts the 2-second countdown to stop. */
+      const spin = () => {
+        startClickLoop();
+        if (!get().isSpinning) set({ isSpinning: true });
+        window.clearTimeout(spinTimeout);
+        spinTimeout = window.setTimeout(stopSpinning, SPIN_DURATION_MS);
+      };
+
+      /** Adds income earned since lastSaved at the current rate, and moves lastSaved to now. */
+      const payOutSinceLastSave = (now: number) => {
         const { lastSaved, clicksPerSecond } = get();
-        const now = Date.now();
-        const secondsOffline = Math.floor((now - lastSaved) / 1000);
-        
-        if (secondsOffline > 0 && clicksPerSecond > 0) {
-          const offlineClicks = secondsOffline * clicksPerSecond;
-          
-          set((state) => ({
-            clicks: state.clicks + offlineClicks,
-            lastSaved: now,
-          }));
-          
-          return offlineClicks;
-        }
-        
-        set({ lastSaved: now });
-        return 0;
-      },
-      
-      resetGame: () => {
-        set({
-          ...initialState,
-          upgrades: upgradeDefinitions.map(u => ({ ...u, purchased: false })),
-          lastSaved: Date.now(),
-          firstClickTime: null,
-          lifetimeClicks: 0,  // Reset lifetime clicks on game reset
-        });
-      },
-      
-      addClicks: (amount: number) => {
-        set((state) => {
-          handleEffects(set);
+        const earned = (Math.max(0, now - lastSaved) / 1000) * clicksPerSecond;
+        set((state) => ({
+          clicks: state.clicks + earned,
+          lifetimeClicks: state.lifetimeClicks + earned,
+          lastSaved: now,
+        }));
+        return earned;
+      };
+
+      return {
+        ...freshState(),
+
+        incrementClicks: () => {
           const now = Date.now();
-          return {
-            clicks: state.clicks + amount,
-            lifetimeClicks: state.lifetimeClicks + amount,
-            lastSaved: Date.now(),
-            firstClickTime: state.firstClickTime === null && state.clicks === 0 ? now : state.firstClickTime,
-          };
-        });
-      },
-    }),
+          set((state) => ({
+            clicks: state.clicks + state.clicksPerClick,
+            lifetimeClicks: state.lifetimeClicks + state.clicksPerClick,
+            firstClickTime: state.firstClickTime ?? now,
+          }));
+          spin();
+        },
+
+        collectPassiveIncome: () => {
+          // With no passive income there's nothing to pay, so skip the state
+          // update (and the localStorage write that comes with it). A stale
+          // lastSaved is harmless: buying an income upgrade resets it first.
+          if (get().clicksPerSecond <= 0) return 0;
+          // Passive income keeps the cat spinning, just like clicking does.
+          spin();
+          return payOutSinceLastSave(Date.now());
+        },
+
+        purchaseUpgrade: (upgradeId) => {
+          const upgrade = upgradesById.get(upgradeId);
+          const state = get();
+          if (!upgrade) return false;
+          if (state.purchasedUpgradeIds.includes(upgradeId)) return false;
+          if (upgrade.requires && !state.purchasedUpgradeIds.includes(upgrade.requires)) return false;
+          if (state.clicks < upgrade.cost) return false;
+
+          // Pay out income at the old rate first, so the new rate only counts from now on.
+          payOutSinceLastSave(Date.now());
+
+          const purchasedUpgradeIds = [...get().purchasedUpgradeIds, upgradeId];
+          set((s) => ({
+            clicks: s.clicks - upgrade.cost,
+            purchasedUpgradeIds,
+            ...computeStats(purchasedUpgradeIds),
+          }));
+          return true;
+        },
+
+        resetGame: () => {
+          stopSpinning();
+          set(freshState());
+        },
+      };
+    },
     {
       name: 'cat-clicker-storage',
-      partialize: (state) => ({
+      version: 1,
+      partialize: (state): SaveData => ({
         clicks: state.clicks,
-        clicksPerClick: state.clicksPerClick,
-        clicksPerSecond: state.clicksPerSecond,
-        lastSaved: state.lastSaved,
-        firstClickTime: state.firstClickTime,
         lifetimeClicks: state.lifetimeClicks,
-        upgrades: state.upgrades.map(upgrade => ({
-          ...upgrade,
-          effect: undefined, // Don't persist effect functions
-        })),
+        firstClickTime: state.firstClickTime,
+        lastSaved: state.lastSaved,
+        purchasedUpgradeIds: state.purchasedUpgradeIds,
       }),
-    }
-  )
+      migrate: (persisted, version) => {
+        // Version 0 saved the full upgrade objects. Keep only the ids of the bought ones.
+        if (version === 0 && typeof persisted === 'object' && persisted !== null) {
+          const old = persisted as { upgrades?: unknown };
+          const purchasedUpgradeIds = Array.isArray(old.upgrades)
+            ? old.upgrades
+                .filter((u) => typeof u === 'object' && u !== null && u.purchased === true)
+                .map((u) => u.id)
+            : [];
+          return { ...persisted, purchasedUpgradeIds };
+        }
+        return persisted;
+      },
+      merge: (persisted, current) => {
+        const save = sanitizeSave(persisted);
+        return { ...current, ...save, ...computeStats(save.purchasedUpgradeIds) };
+      },
+    },
+  ),
 );

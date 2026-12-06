@@ -1,4 +1,9 @@
-import { Upgrade, GameState } from '../types';
+import { Stats, Upgrade } from '../types';
+
+export const BASE_STATS: Stats = {
+  clicksPerClick: 1,
+  clicksPerSecond: 0,
+};
 
 export const upgrades: Upgrade[] = [
   {
@@ -6,57 +11,53 @@ export const upgrades: Upgrade[] = [
     name: 'Better Petting Technique',
     description: 'Get 2 cats per click',
     cost: 50,
-    effect: (state: GameState) => { 
-      state.clicksPerClick = 2;
-    },
-    purchased: false,
     level: 1,
+    effect: (stats) => ({ ...stats, clicksPerClick: 2 }),
   },
   {
     id: 'auto-petter',
     name: 'Auto Petter',
     description: 'Get 1 cat per second automatically',
     cost: 100,
-    effect: (state: GameState) => { 
-      state.clicksPerSecond += 1; 
-    },
-    purchased: false,
     level: 1,
+    effect: (stats) => ({ ...stats, clicksPerSecond: stats.clicksPerSecond + 1 }),
   },
   {
     id: 'petting-glove',
     name: 'Petting Glove',
     description: 'Get 5 cats per click',
     cost: 500,
-    effect: (state: GameState) => { 
-      state.clicksPerClick = 5; 
-    },
-    purchased: false,
     requires: 'better-petting',
     level: 1,
+    effect: (stats) => ({ ...stats, clicksPerClick: 5 }),
   },
   {
     id: 'catnip',
     name: 'Premium Catnip',
     description: 'Double your current passive cat income per second',
     cost: 1000,
-    effect: (state: GameState) => { 
-      state.clicksPerSecond *= 2; 
-    },
-    purchased: false,
     requires: 'auto-petter',
     level: 1,
+    effect: (stats) => ({ ...stats, clicksPerSecond: stats.clicksPerSecond * 2 }),
   },
   {
     id: 'laser-pointer',
     name: 'Laser Pointer',
     description: 'Get 10 cats per click',
     cost: 2000,
-    effect: (state: GameState) => { 
-      state.clicksPerClick = 10; 
-    },
-    purchased: false,
     requires: 'petting-glove',
     level: 1,
+    effect: (stats) => ({ ...stats, clicksPerClick: 10 }),
   },
 ];
+
+export const upgradesById = new Map(upgrades.map((u) => [u.id, u]));
+
+/** Applies every owned upgrade, in the order listed above, to the base stats. */
+export function computeStats(purchasedUpgradeIds: readonly string[]): Stats {
+  const owned = new Set(purchasedUpgradeIds);
+  return upgrades.reduce(
+    (stats, upgrade) => (owned.has(upgrade.id) ? upgrade.effect(stats) : stats),
+    BASE_STATS,
+  );
+}

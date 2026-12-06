@@ -1,37 +1,27 @@
-import { useRef } from 'react';
 import { Upgrade } from '../types';
 import { useGameStore } from '../store/gameStore';
+import { playPurr } from '../utils/audio';
 
 interface UpgradeItemProps {
   upgrade: Upgrade;
+  purchased: boolean;
 }
 
-const UpgradeItem = ({ upgrade }: UpgradeItemProps) => {
-  const { clicks, purchaseUpgrade } = useGameStore();
-  const purrSoundRef = useRef<HTMLAudioElement | null>(null);
-  
-  if (!purrSoundRef.current) {
-    purrSoundRef.current = new Audio('/assets/sounds/purr.mp3');
-  }
-  
-  const isDisabled = upgrade.purchased || clicks < upgrade.cost;
-  
+const UpgradeItem = ({ upgrade, purchased }: UpgradeItemProps) => {
+  const canAfford = useGameStore((state) => state.clicks >= upgrade.cost);
+  const purchaseUpgrade = useGameStore((state) => state.purchaseUpgrade);
+
+  const isDisabled = purchased || !canAfford;
+
   const handlePurchase = () => {
     if (isDisabled) return;
-    
-    // Play purchase sound
-    if (purrSoundRef.current) {
-      purrSoundRef.current.currentTime = 0;
-      purrSoundRef.current.play().catch(e => console.error('Audio error:', e));
-    }
-    
-    purchaseUpgrade(upgrade.id);
+    if (purchaseUpgrade(upgrade.id)) playPurr();
   };
-  
+
   return (
     <div 
       className={`p-4 rounded-lg transition-all duration-200 ${
-        upgrade.purchased
+        purchased
           ? 'bg-green-900/50 cursor-default'
           : !isDisabled 
             ? 'bg-purple-900/50 hover:bg-purple-800/50 cursor-pointer'
@@ -46,13 +36,13 @@ const UpgradeItem = ({ upgrade }: UpgradeItemProps) => {
         </div>
         <div className="text-right">
           <p className={`text-lg font-semibold ${
-            upgrade.purchased 
+            purchased 
               ? 'text-green-400'
               : !isDisabled 
                 ? 'text-green-400' 
                 : 'text-red-400'
           }`}>
-            {upgrade.purchased ? 'Purchased' : `${upgrade.cost} cats`}
+            {purchased ? 'Purchased' : `${upgrade.cost} cats`}
           </p>
         </div>
       </div>
